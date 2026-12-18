@@ -3048,7 +3048,10 @@ bool RenderExecutor::TableBlocks(TablePair& pair, std::array<std::span<const uin
 			const bool  formatted = resource.formatted;
 			if ((resource.written || resource.atomic) != (n < plan.buffers.size())) continue;
 			if (!specialized(resource, words4)) {
-				if constexpr (P::worker) return false; // (the pair compiled again: the GPU thread's)
+				if constexpr (P::worker) {
+					LiveCounters::NoteBufferHole(LiveCounters::WeaveBufFormat, 0, 0);
+					return false; // (the pair compiled again: the GPU thread's)
+				}
 				if (Role() != 0) return Spec::Refuse("table: another format"), false;
 				if (ShaderRecompiler::IR::RuntimeBufferFormat(resource) && i < 32 && ((pair.portable[st] >> i) & 1u) == 0) {
 					const auto write = CatalogWrite();
@@ -3060,7 +3063,10 @@ bool RenderExecutor::TableBlocks(TablePair& pair, std::array<std::span<const uin
 			}
 			if (resource.written || resource.atomic) {
 				// (Obtained as written at every use, its pages marked: the GPU thread's.)
-				if constexpr (P::worker) return false;
+				if constexpr (P::worker) {
+					LiveCounters::NoteBufferHole(LiveCounters::WeaveBufWritten, 0, 0);
+					return false;
+				}
 				// The shader writes it: marked GPU-written now, whatever an earlier use proved. (A write hazard as
 				// HasShaderBufferWrites sees one: a V# of a nonempty range.)
 				if (writes != nullptr && resource.written && (uint64_t {words4[0]} | (words4[1] & 0xffffu)) != 0 &&
@@ -3334,23 +3340,40 @@ bool RenderExecutor::TableBlocks(TablePair& pair, std::array<std::span<const uin
 						// entry kept (a later use takes it afresh), so the turn finds its pages dirty and uploads them
 						// (EnsureBufferContents; EnsureTexelContents for a formatted V#) before the splice, as the GPU
 						// thread's own draw would before its ObtainBuffer.
-						if (cpu_written && size <= BufferCache::CACHING_PAGESIZE) return false;
-						if (formatted && buffer_cache.GuestReadbackOver(address, size)) return false;
+						if (cpu_written && size <= BufferCache::CACHING_PAGESIZE) {
+							LiveCounters::NoteBufferHole(LiveCounters::WeaveBufSmallDirty, address, size);
+							return false;
+						}
+						if (formatted && buffer_cache.GuestReadbackOver(address, size)) {
+							LiveCounters::NoteBufferHole(LiveCounters::WeaveBufReadback, address, size);
+							return false;
+						}
 					// (The epochs before the lookup and before the clean check.)
 						const auto registration_before = buffer_cache.RegistrationEpoch();
 						const auto epoch               = buffer_cache.CpuModificationEpoch(address, size);
 						const auto [found, id]         = buffer_cache.FindLiveBuffer(address, size);
-						if (found == nullptr) return false;
+						if (found == nullptr) {
+							LiveCounters::NoteBufferHole(LiveCounters::WeaveBufNoLive, address, size);
+							return false;
+						}
 						bool taken_dirty = false;
 						if (t_weave_keep == 0) {
-							if (!range_clean(address, size)) return false;
+							if (!range_clean(address, size)) {
+								LiveCounters::NoteBufferHole(LiveCounters::WeaveBufDirty, address, size);
+								return false;
+							}
 						} else if (TableRangeOwnClean(buffer_cache, address, size)) {
-							if ((t_weave_keep & 2u) == 0 && !TableRangeClean(buffer_cache, address, size)) return false;
+							if ((t_weave_keep & 2u) == 0 && !TableRangeClean(buffer_cache, address, size)) {
+								LiveCounters::NoteBufferHole(LiveCounters::WeaveBufDirty, address, size);
+								return false;
+							}
 							if (epoch == 0 && (t_weave_keep & 2u) != 0) ++t_weave_keep_pending; // (today's hole)
 						} else {
 							if ((t_weave_keep & 1u) == 0 || !cpu_written ||
-							    buffer_cache.GuestReadbackOver(address, size))
+							    buffer_cache.GuestReadbackOver(address, size)) {
+								LiveCounters::NoteBufferHole(LiveCounters::WeaveBufDirty, address, size);
 								return false;
+							}
 							taken_dirty = true;
 							++t_weave_keep_taken;
 						}
