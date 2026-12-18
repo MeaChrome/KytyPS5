@@ -156,6 +156,7 @@ public:
 		const auto note  = [&] {
 			const auto ns = (std::chrono::steady_clock::now() - start).count();
 			LiveCensus::g_upload_wait_ns.fetch_add(ns, std::memory_order_relaxed);
+			if (LiveCensus::g_render) LiveCensus::g_upload_wait_render_ns.fetch_add(ns, std::memory_order_relaxed);
 			LiveCounters::Add(LiveCounters::UploadWaitUs, static_cast<uint64_t>(ns) / 1000u);
 		};
 		if (serve && g_serve_hook != nullptr && g_serve_hook(false)) {

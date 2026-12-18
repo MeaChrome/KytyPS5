@@ -88,6 +88,9 @@ enum Wait : uint32_t { WaitGpu, WaitReadback, WaitDownload, WaitCompile, WaitRec
 inline int64_t g_waits_ns[Waits] {};
 // Any thread's waits for the upload worker's copies (the recording worker's submissions above all), steady-clock ns.
 inline std::atomic<int64_t> g_upload_wait_ns {0};
+// ... of it, the render thread's own (the others, the recording worker's above all, are off the frame's critical path
+// unless the render thread waits for that worker in turn: its record_wait).
+inline std::atomic<int64_t> g_upload_wait_render_ns {0};
 class WaitScope {
 public:
 	explicit WaitScope(Wait wait): m_wait(wait), m_on(g_render) {
