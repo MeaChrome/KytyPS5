@@ -547,9 +547,20 @@ static bool PreloadByUseOn() {
 	return on.load(std::memory_order_relaxed) != 0;
 }
 
-// (Mode 4) The plans of the programs the ahead pool prepares kept in memory until their first lookup (AheadJob).
+// KYTY_TABLE_AHEAD (live table_ahead; default 0): the scene's table programs and pipelines made ahead of their draws on the
+// ahead pool (PostTableAhead, WarmScene) are KYTY_SPECULATE=4's; 1 makes them in the other mode too (the weave, whose
+// start gate keeps KYTY_SPECULATE at 0). The same jobs, inputs and SPIR-V as a draw's own table job (AheadJob): a draw finds
+// the program made, or moves its queued job to the table workers; one no draw meets is dropped at the next scene
+// (DropTableAheadUnmet). Off: nothing of it runs in mode 0, as before.
+static bool TableAheadOn() {
+	if (::kyty_local_speculate_mode.load(std::memory_order_relaxed) == 4) return true;
+	static auto& on = LiveSwitch::Find("table_ahead", 0);
+	return on.load(std::memory_order_relaxed) != 0;
+}
+
+// (Mode 4, or KYTY_TABLE_AHEAD) The plans of the programs the ahead pool prepares kept in memory until their first lookup (AheadJob).
 static bool AheadPlanPinOn() {
-	return ::kyty_local_speculate_mode.load(std::memory_order_relaxed) == 4;
+	return TableAheadOn();
 }
 
 // A plan's bytes written (any thread: the file's end reserved atomically).
@@ -1147,8 +1158,7 @@ struct PipelineCache::ProgramCache {
 		if (unused != 0) std::ranges::sort(idle.begin(), idle.begin() + static_cast<std::ptrdiff_t>(unused), {}, by_use);
 		// (Mode 4) Among the idle plans the current scene's last (KeepScenePlans): those a lookup met since its warmup, then
 		// those not met yet (what a first arrival needs); each least recently used first. The budget still wins.
-		const uint32_t keep_scene = ::kyty_local_speculate_mode.load(std::memory_order_relaxed) == 4 ? SceneTags::Current()
-		                                                                                              : SceneTags::None;
+		const uint32_t keep_scene = TableAheadOn() ? SceneTags::Current() : SceneTags::None;
 		if (keep_scene != SceneTags::None) {
 			const auto by_rank = [keep_scene](const SourceEntry* source) {
 				const uint32_t rank = source->keep_scene != keep_scene ? 0u : source->keep_met ? 1u : 2u;
@@ -2993,7 +3003,10 @@ struct PipelineCache::ProgramCache {
 					return {};
 				}
 				// (Mode 4: a table permutation published ahead, found by its first lookup: a draw holds it from here on.)
-				if (permutation->ahead_unmet) [[unlikely]] permutation->ahead_unmet = false;
+				if (permutation->ahead_unmet) [[unlikely]] {
+					permutation->ahead_unmet = false;
+					++ahead_met;
+				}
 				// Only a borrowed result certifies this exact guard publication.
 				// An ineligible reference transaction must not relabel an old guard.
 				if (borrowed_specialization && !table_mode) {
@@ -3572,6 +3585,9 @@ struct PipelineCache::ProgramCache {
 	// (Under the cache's m_mutex) Table pipelines made ahead queued or building, which read their table permutations'
 	// programs and modules: while any is, a dropped entry is retired, not freed (ReleaseRetired).
 	uint32_t ahead_pipeline_builds = 0;
+	// (Under the cache's m_mutex) Table programs made ahead that a draw's lookup found (KYTY_TABLE_AHEAD's check: logged at each
+	// scene's drop) and those dropped unmet.
+	uint64_t ahead_met = 0, ahead_dropped = 0;
 	// (Mode 4, the warmup thread in WarmScene) The programs of the recording's recipes (those of `only` where given)
 	// marked as `scene`'s, not met since: the sweep sends them out last while the scene is current (SweepPlans). The
 	// records decoded without the cache's lock (the warmup thread's own views), the programs marked under `mutex` (the
@@ -3787,6 +3803,7 @@ struct PipelineCache::ProgramCache {
 				permutation.program.bindings.push_data_start_dword = ShaderRecompiler::IR::PushData::DwordCount + 1u;
 				permutation.specialization                         = {};
 				permutation.ahead_unmet                            = false;
+				++ahead_dropped;
 			}
 		}
 	}
@@ -4941,7 +4958,7 @@ void PipelineCache::WarmScene(uint32_t scene, uint64_t compute_video, bool in_me
 	auto& programs = *m_program_cache;
 	m_scenes_warmed.insert(scene);
 	// (Mode 4) What the earlier batches made ahead that no draw took dropped, before this scene posts its own.
-	if (::kyty_local_speculate_mode.load(std::memory_order_relaxed) == 4) DropTableAheadUnmet();
+	if (TableAheadOn()) DropTableAheadUnmet();
 	bool known = scene != SceneTags::None && SceneTags::Knows(scene);
 	std::unordered_set<uint64_t> only;
 	if (known) only = SceneTags::Recipes(scene);
@@ -5000,7 +5017,7 @@ void PipelineCache::WarmScene(uint32_t scene, uint64_t compute_video, bool in_me
 	// (Mode 4) The scene's recorded table pairs' table programs queued on the ahead pool now, before its draws meet them,
 	// ahead of its pipelines, and their table pipelines once both programs of a pair are made (ProgramCache::PostTableAhead).
 	// The plans an earlier scene's jobs pinned that no lookup released let go first (ProgramCache::AheadJob).
-	if (::kyty_local_speculate_mode.load(std::memory_order_relaxed) == 4) {
+	if (TableAheadOn()) {
 		{
 			Common::LockGuard lock(m_mutex);
 			programs.ReleasePlanPins();
@@ -5038,7 +5055,7 @@ void PipelineCache::SceneLoop(uint64_t compute_video) {
 		}
 		if (const auto generation = SceneTags::Generation(); generation != seen) {
 			seen = generation;
-			if (::kyty_local_speculate_mode.load(std::memory_order_relaxed) == 4) {
+			if (TableAheadOn()) {
 				// (Mode 4) At every scene change the plans pinned for the ahead pool's programs that no lookup released (WarmScene
 				// runs only for a scene not warmed yet: the last warmed scene's, or a scene's on a return to it, would stay).
 				Common::LockGuard lock(m_mutex);
@@ -6400,6 +6417,8 @@ void PipelineCache::DropTableAheadUnmet() {
 		it = m_pending_graphics_pipelines.erase(it);
 	}
 	m_program_cache->DropAheadUnmet(building);
+	PipelineCacheLog("Table ahead: table programs made ahead that draws found: {}, dropped unmet: {} (running totals)",
+	                 m_program_cache->ahead_met, m_program_cache->ahead_dropped);
 }
 
 // (Mode 4, ParkCompiling) The job and its key (the job held: its `done` and inputs stay readable whatever the map does).
