@@ -183,7 +183,9 @@ public:
 	                       uint32_t value);
 	void PrepareCpuFlip(uint64_t request_id);
 	void SynchronizeGpu();
-	void EmitGlobalBarrier();
+	// Which kind of guest flush asks for the barrier (KYTY_GLOBAL_BARRIER_SCOPE narrows its source stages by it).
+	enum class BarrierScope : uint32_t { Full = 0, Compute = 1, Graphics = 2, Cache = 3 };
+	void EmitGlobalBarrier(BarrierScope scope = BarrierScope::Full);
 	void BreakComputeChain();
 	void TriggerEopEventAtEndOfPipe(uint32_t interrupt_context_id);
 	void DispatchDirect(uint32_t thread_group_x, uint32_t thread_group_y, uint32_t thread_group_z,

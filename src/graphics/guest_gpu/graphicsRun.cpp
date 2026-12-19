@@ -76,6 +76,11 @@ extern "C" {
 [[gnu::used]] volatile std::atomic_uint32_t kyty_local_frame_pipeline_mode {1};
 // 1: a full barrier with no recorded work since the previous one is skipped.
 [[gnu::used]] volatile std::atomic<uint32_t> kyty_local_global_barrier_dedupe {1};
+// KYTY_GLOBAL_BARRIER_SCOPE: the source stages of the guest's partial flushes and cache events (EmitGlobalBarrier).
+// 0: all commands, as before (default). 1: the compute flushes wait only for compute and transfer work. 2: the vertex and
+// pixel flushes only for the graphics stages and transfer, too. 3: the render target cache events as well. The
+// destination stays all commands; the end-of-pipe releases stay full.
+[[gnu::used]] volatile std::atomic<uint32_t> kyty_local_global_barrier_scope {0};
 // 1: a guest memory write of the command processor made while older upload jobs are pending lands at once and is hidden
 // from the game until they are done (local/write-guard.h); 0: it waits for them. Off by default because each guarded
 // write protects pages of a mapped view and back, and per-page protection churn on the views is behind
@@ -4328,7 +4333,7 @@ void CommandProcessor::WriteAtEndOfPipe64(uint32_t cache_policy, uint32_t event_
 	                 interrupt_context_id);
 }
 
-void CommandProcessor::EmitGlobalBarrier() {
+void CommandProcessor::EmitGlobalBarrier(BarrierScope scope) {
 	CheckBuffer();
 	// In a run of guest buffer copies (everything recorded since its barrier is its copies) the
 	// barrier waits for the run's end. The run already orders what came before it ahead of its copies, its copies
@@ -4353,8 +4358,28 @@ void CommandProcessor::EmitGlobalBarrier() {
 	std::optional<RenderLockGuard> lock;
 	if (CommandScheduler::ThreadRecorder() == nullptr) lock.emplace(m_renderer.GetMutex());
 
+	// KYTY_GLOBAL_BARRIER_SCOPE: a flush of one kind waits, on the console, only for that kind of work (a compute partial
+	// flush for the compute shaders, a vertex or pixel flush for the graphics stages, a render target cache event for the
+	// render targets). Only the source stages narrow (transfer stays: the emulator's own copies); the destination, the
+	// access masks and the compute chain's pending access barrier are as for a full barrier. Pages the result snapshots
+	// noted are copied right behind this barrier from whatever wrote them: those keep it full.
+	auto       source           = vk::PipelineStageFlagBits2::eAllCommands;
+	bool       narrowed         = false;
+	bool       keeps_compute    = false;
+	const auto level            = kyty_local_global_barrier_scope.load(std::memory_order_relaxed);
+	if (scope != BarrierScope::Full && level >= static_cast<uint32_t>(scope) &&
+	    !m_renderer.GetBufferCache().ResultSnapshotsPending()) {
+		narrowed = true;
+		if (scope == BarrierScope::Compute) {
+			source = vk::PipelineStageFlagBits2::eComputeShader | vk::PipelineStageFlagBits2::eTransfer;
+		} else {
+			source        = vk::PipelineStageFlagBits2::eAllGraphics | vk::PipelineStageFlagBits2::eTransfer;
+			keeps_compute = true; // (compute work is not in its source: the chain's own barrier stays owed)
+		}
+	}
+
 	vk::MemoryBarrier2 barrier {};
-	barrier.srcStageMask  = vk::PipelineStageFlagBits2::eAllCommands;
+	barrier.srcStageMask  = source;
 	barrier.srcAccessMask = vk::AccessFlagBits2::eMemoryWrite;
 	barrier.dstStageMask  = vk::PipelineStageFlagBits2::eAllCommands;
 	barrier.dstAccessMask = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite;
@@ -4363,7 +4388,8 @@ void CommandProcessor::EmitGlobalBarrier() {
 	dependency.memoryBarrierCount = 1;
 	dependency.pMemoryBarriers    = &barrier;
 	GetScheduler().EndRendering();
-	CurrentBuffer().HandleForFullBarrier().pipelineBarrier2(dependency);
+	if (narrowed) LiveCounters::Add(LiveCounters::GuestBarrierNarrowed);
+	CurrentBuffer().HandleForFullBarrier(keeps_compute).pipelineBarrier2(dependency);
 	// KYTY_RESULT_SNAPSHOTS: the results noted since copied behind this barrier (BufferCache::FlushResultSnapshots). The
 	// copies order nothing later, so the dedupe's mark goes past them.
 	if (m_renderer.GetBufferCache().FlushResultSnapshots(CurrentBuffer())) [[unlikely]] {
@@ -4410,12 +4436,12 @@ void CommandProcessor::TriggerEvent(uint32_t event_type, uint32_t event_index,
 		// CsPartialFlush, GsPartialFlush, PsPartialFlush.
 		case 0x00000007:
 			LiveCounters::Add(LiveCounters::GuestBarrierCs);
-			EmitGlobalBarrier();
+			EmitGlobalBarrier(BarrierScope::Compute);
 			break;
 		case 0x0000000f:
 		case 0x00000010:
 			LiveCounters::Add(LiveCounters::GuestBarrierGfx);
-			EmitGlobalBarrier();
+			EmitGlobalBarrier(BarrierScope::Graphics);
 			break;
 		// CbDbDataWritebackInvalidate, CbDataWritebackInvalidate.
 		case 0x00000016:
@@ -4425,7 +4451,7 @@ void CommandProcessor::TriggerEvent(uint32_t event_type, uint32_t event_index,
 				     event_index);
 			}
 			LiveCounters::Add(LiveCounters::GuestBarrierCache);
-			EmitGlobalBarrier();
+			EmitGlobalBarrier(BarrierScope::Cache);
 			break;
 		// DbDataWritebackInvalidate, DbMetadataWritebackInvalidate, CbMetadataWritebackInvalidate.
 		case 0x0000002a:
@@ -4436,7 +4462,7 @@ void CommandProcessor::TriggerEvent(uint32_t event_type, uint32_t event_index,
 				     event_index);
 			}
 			LiveCounters::Add(LiveCounters::GuestBarrierCache);
-			EmitGlobalBarrier();
+			EmitGlobalBarrier(BarrierScope::Cache);
 			break;
 		case 0x0000000d:
 		case 0x0000000e:

@@ -169,7 +169,7 @@ public:
 	[[nodiscard]] vk::CommandBuffer ChainHandle() const;
 	[[nodiscard]] bool ComputeChainPending() const noexcept { return m_compute_access_pending; }
 	void ContinueComputeChain() const;
-	[[nodiscard]] vk::CommandBuffer HandleForFullBarrier() const;
+	[[nodiscard]] vk::CommandBuffer HandleForFullBarrier(bool keep_compute_pending = false) const;
 	// Guest buffer copies in a row (Buffer::CopyInRun): one barrier before the run and one after it, recorded before
 	// the next other command (Handle, ChainHandle; a full barrier covers it). A copy that reads what an earlier copy of
 	// the run writes, or writes what one reads or writes, starts a new run.

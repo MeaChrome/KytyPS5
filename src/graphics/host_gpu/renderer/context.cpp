@@ -142,11 +142,12 @@ void CommandBuffer::ContinueComputeChain() const {
 	m_compute_access_pending = true;
 }
 
-vk::CommandBuffer CommandBuffer::HandleForFullBarrier() const {
+vk::CommandBuffer CommandBuffer::HandleForFullBarrier(bool keep_compute_pending) const {
 	++m_handle_requests; // (an empty buffer: none)
 	EXIT_IF(IsInvalid());
-	// The caller records a full AllCommands memory dependency immediately (after the run's owed copies).
-	m_compute_access_pending = false;
+	// The caller records a full AllCommands memory dependency immediately (after the run's owed copies). One whose source
+	// stages leave the compute shaders out (keep_compute_pending) leaves the compute chain's access barrier owed.
+	if (!keep_compute_pending) m_compute_access_pending = false;
 	if (!m_copy_run.empty()) FlushRunTail();
 	m_copy_run.clear();
 	return m_buffer;

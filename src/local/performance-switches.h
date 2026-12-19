@@ -118,6 +118,9 @@ inline void InitializePerformanceSwitches() {
 	    Switch {"KYTY_UPLOAD_LANES", &kyty_local_upload_lanes, 1, 3},
 	    Switch {"KYTY_BDA_DIRTY_REGIONS", &kyty_local_bda_dirty_regions_mode},
 	    Switch {"KYTY_GLOBAL_BARRIER_DEDUPE", &kyty_local_global_barrier_dedupe},
+	    // The source stages of the guest's flushes (graphicsRun.cpp EmitGlobalBarrier): 0 all commands, 1 the compute flushes
+	    // narrow, 2 + the vertex and pixel flushes, 3 + the render target cache events. Default 0.
+	    Switch {"KYTY_GLOBAL_BARRIER_SCOPE", &kyty_local_global_barrier_scope, 0, 3},
 	    Switch {"KYTY_RANGE_SET_FAST", &kyty_local_range_set_fast_mode},
 	    Switch {"KYTY_IMAGE_GRANULES", &kyty_local_image_granules_mode, 0, 2},
 	    Switch {"KYTY_TEXTURE_RESOLVE_PAGES", &kyty_local_texture_resolve_pages_mode},

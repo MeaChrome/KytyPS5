@@ -38,6 +38,9 @@ extern volatile std::atomic<uint32_t> kyty_local_async_upload_mode;
 // 1: a bounded BDA preparation visits only regions whose CPU state may have changed.
 extern volatile std::atomic<uint32_t> kyty_local_bda_dirty_regions_mode;
 extern volatile std::atomic<uint32_t> kyty_local_global_barrier_dedupe;
+// 0: the guest's flushes are full barriers; 1 to 3: their source stages narrow to what the console's flush waits for
+// (1 compute, 2 + vertex and pixel, 3 + render target cache events). Default 0.
+extern volatile std::atomic<uint32_t> kyty_local_global_barrier_scope;
 // 1: RangeSet fast paths for the GPU-modified range set (rangeSet.h).
 extern volatile std::atomic<uint32_t> kyty_local_range_set_fast_mode;
 // 1: region image queries first test a 64 KiB granule bitmap (textureCache.cpp);

@@ -205,6 +205,9 @@ public:
 	void SnapshotFrame() {
 		if (m_snap_on || m_snap_switch->load(std::memory_order_relaxed) != 0) [[unlikely]] SnapshotFrameSlow();
 	}
+	// Pages are noted for the open buffer: the next global barrier is followed by their copies (KYTY_GLOBAL_BARRIER_SCOPE
+	// keeps it full then).
+	[[nodiscard]] bool ResultSnapshotsPending() const noexcept { return m_snap_pending; }
 	// Right after a global barrier of the game's stream (CommandProcessor::EmitGlobalBarrier): the pages noted since,
 	// copied behind it. True: copies were recorded (they order nothing later: the barrier dedupe's mark goes past them).
 	[[nodiscard]] bool FlushResultSnapshots(CommandBuffer& command) {
