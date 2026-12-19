@@ -7,6 +7,7 @@
 #include "graphics/host_gpu/renderer/image/imageView.h"
 #include "graphics/host_gpu/renderer/renderTarget.h"
 #include "kernel/memory.h"
+#include "hazard-census.h"
 #include "live-counters.h"
 #include "live-trace.h"
 #include "speculation-state.h"
@@ -222,6 +223,15 @@ const Image::Barriers& Image::GetBarriers(vk::ImageLayout                      d
                                    std::optional<ImageSubresourceRange> range, bool read_after_write) {
 	// (Behind a plain global: KYTY_SPECULATE unset, no call and no thread-local read per barrier.)
 	auto* const entry = ::kyty_local_speculate_mode.load(std::memory_order_relaxed) != 0 ? SpeculativeEntry() : nullptr;
+	if (HazardCensus::On()) [[unlikely]] { // (KYTY_HAZARD_CENSUS: counters only)
+		using Access = vk::AccessFlagBits2;
+		HazardCensus::Access(info.data.address, info.data.size,
+		                     static_cast<bool>(destination_access &
+		                                       (Access::eColorAttachmentWrite | Access::eDepthStencilAttachmentWrite |
+		                                        Access::eShaderWrite | Access::eShaderStorageWrite | Access::eTransferWrite |
+		                                        Access::eHostWrite | Access::eMemoryWrite)),
+		                     true);
+	}
 	if (range && info.IsVolume()) {
 		range->base_layer  = 0;
 		range->layer_count = 1;

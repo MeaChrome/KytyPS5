@@ -18,6 +18,7 @@
 #include "live-census.h"
 #include "write-guard.h"
 #include "draw-state-observer.h"
+#include "hazard-census.h"
 #include "live-counters.h"
 #include "speculation-state.h"
 #include "weave.h"
@@ -2768,6 +2769,7 @@ KYTY_CP_OP_PARSER(CpOpReleaseMem) {
 	if (data_sel == 0 || interrupt_selector == 4) {
 		if (eop_event_type != 0x28 || gcr_cntl != 0) {
 			LiveCounters::Add(LiveCounters::GuestBarrierRelease);
+			HazardCensus::SetKind(HazardCensus::Release);
 			cp.EmitGlobalBarrier();
 		}
 
@@ -2779,6 +2781,7 @@ KYTY_CP_OP_PARSER(CpOpReleaseMem) {
 	if (release_dst == ReleaseMemDstMemory && dst_gpu_addr == nullptr) {
 		if (eop_event_type != 0x28 || gcr_cntl != 0) {
 			LiveCounters::Add(LiveCounters::GuestBarrierRelease);
+			HazardCensus::SetKind(HazardCensus::Release);
 			cp.EmitGlobalBarrier();
 		}
 
@@ -2789,6 +2792,7 @@ KYTY_CP_OP_PARSER(CpOpReleaseMem) {
 
 	if (ReleaseMemGcrNeedsBarrier(eop_event_type, gcr_cntl)) {
 		LiveCounters::Add(LiveCounters::GuestBarrierRelease);
+		HazardCensus::SetKind(HazardCensus::Release);
 		cp.EmitGlobalBarrier();
 	}
 

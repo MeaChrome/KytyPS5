@@ -3,6 +3,7 @@
 
 #include "native-buffer-residency.h"
 #include "live-census.h"
+#include "hazard-census.h"
 #include "live-counters.h"
 #include "live-switch.h"
 #include "hoist-watch.h"
@@ -4272,6 +4273,7 @@ vk::Buffer BufferCache::UploadCopies(Buffer& buffer, std::span<vk::BufferCopy> c
 // start of each range a dispatch or a draw reads through pointers - 64 KiB from its base, its offsets known or not - is
 // given a buffer with the guest's bytes before the work is recorded (GpuResourceManager::PrepareBdaReadRanges).
 void BufferCache::EnsureBdaReadable(std::span<const GuestRange> ranges) {
+	HazardCensus::NoteUnknown(); // (KYTY_HAZARD_CENSUS: shaders read through pointers)
 	constexpr uint64_t HeadBytes = uint64_t {64} << 10u;
 	const auto         held      = [this](uint64_t page) {
         const BufferId owner_snapshot = LoadOwner(m_page_table.Find(page)); // (one read: LoadOwner)
@@ -4470,6 +4472,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBuffer(uint64_t vaddr, uint64_t 
 		if (auto* spec = Spec::Current()) return ObtainBufferSpec(*spec, vaddr, size, is_written, is_texel_buffer);
 	}
 	DrainGuestReadback(vaddr, size, !is_written && !is_texel_buffer, is_written);
+	HazardCensus::Access(vaddr, size, is_written, false);
 	if (LiveTrace::WriteTicks())
 		LiveTrace::Event(LiveTrace::BufferUse, vaddr, size | (is_written ? uint64_t {1} << 63u : 0));
 	auto& command = m_scheduler.Current();
@@ -4578,6 +4581,7 @@ std::pair<Buffer*, uint64_t> BufferCache::ObtainBufferForImage(uint64_t vaddr, u
 		               at(1), at(2), at(3));
     }, SlowLog::HitchThreshold());
 	DrainGuestReadback(vaddr, size);
+	HazardCensus::Access(vaddr, size, false, false);
 	marks[1] = Clock::now();
 	if (!GuestRange {vaddr, size}.Valid()) {
 		EXIT("BufferCache: invalid image source\n");

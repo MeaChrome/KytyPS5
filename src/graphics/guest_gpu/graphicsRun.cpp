@@ -28,6 +28,7 @@
 #include "libs/errno.h"
 
 #include "async-upload.h"
+#include "hazard-census.h"
 #include "live-trace.h"
 #include "live-trace-gpu.h"
 #include "live-census.h"
@@ -4353,6 +4354,11 @@ void CommandProcessor::EmitGlobalBarrier() {
 	std::optional<RenderLockGuard> lock;
 	if (CommandScheduler::ThreadRecorder() == nullptr) lock.emplace(m_renderer.GetMutex());
 
+#ifdef KYTY_LOCAL_VULKAN_RECORDING
+	HazardCensus::Barrier(LocalVulkanRecording::RecordedWork()); // (KYTY_HAZARD_CENSUS: counters only)
+#else
+	HazardCensus::Barrier(0);
+#endif
 	vk::MemoryBarrier2 barrier {};
 	barrier.srcStageMask  = vk::PipelineStageFlagBits2::eAllCommands;
 	barrier.srcAccessMask = vk::AccessFlagBits2::eMemoryWrite;
@@ -4410,11 +4416,13 @@ void CommandProcessor::TriggerEvent(uint32_t event_type, uint32_t event_index,
 		// CsPartialFlush, GsPartialFlush, PsPartialFlush.
 		case 0x00000007:
 			LiveCounters::Add(LiveCounters::GuestBarrierCs);
+			HazardCensus::SetKind(HazardCensus::Cs);
 			EmitGlobalBarrier();
 			break;
 		case 0x0000000f:
 		case 0x00000010:
 			LiveCounters::Add(LiveCounters::GuestBarrierGfx);
+			HazardCensus::SetKind(HazardCensus::Gfx);
 			EmitGlobalBarrier();
 			break;
 		// CbDbDataWritebackInvalidate, CbDataWritebackInvalidate.
@@ -4425,6 +4433,7 @@ void CommandProcessor::TriggerEvent(uint32_t event_type, uint32_t event_index,
 				     event_index);
 			}
 			LiveCounters::Add(LiveCounters::GuestBarrierCache);
+			HazardCensus::SetKind(HazardCensus::Cache);
 			EmitGlobalBarrier();
 			break;
 		// DbDataWritebackInvalidate, DbMetadataWritebackInvalidate, CbMetadataWritebackInvalidate.
@@ -4436,6 +4445,7 @@ void CommandProcessor::TriggerEvent(uint32_t event_type, uint32_t event_index,
 				     event_index);
 			}
 			LiveCounters::Add(LiveCounters::GuestBarrierCache);
+			HazardCensus::SetKind(HazardCensus::Cache);
 			EmitGlobalBarrier();
 			break;
 		case 0x0000000d:
